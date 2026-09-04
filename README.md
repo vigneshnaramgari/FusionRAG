@@ -1,10 +1,10 @@
-# Multimodal RAG
+# Fusion RAG - Multi-Modal RAG
 
 A full-stack **multimodal Retrieval-Augmented Generation (RAG)** application that lets users search and generate grounded answers across **text, images, audio, and video**.
 
 ## Overview
 
-This project provides an end-to-end workflow for:
+Fusion RAG provides an end-to-end workflow for:
 
 1. Uploading mixed-media files.
 2. Processing each file type through a dedicated ingestion pipeline.
