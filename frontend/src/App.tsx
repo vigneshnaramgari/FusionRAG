@@ -45,6 +45,9 @@ export default function App() {
         full += token
         setAnswer(full)
       }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown generation error'
+      setAnswer(`Unable to generate an answer: ${message}`)
     } finally {
       setStreaming(false)
     }

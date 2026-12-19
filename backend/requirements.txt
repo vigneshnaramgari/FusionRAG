@@ -5,8 +5,8 @@ wheel>=0.40.0
 fastapi==0.111.0
 uvicorn[standard]==0.30.1
 python-multipart==0.0.9
-pydantic==2.7.1
-pydantic-settings==2.3.1
+pydantic==2.10.6
+pydantic-settings==2.14.1
 
 # Vector DB
 qdrant-client==1.9.1
@@ -17,8 +17,8 @@ celery==5.4.0
 flower==2.0.1
 
 # Embeddings
-openai==1.30.1
-transformers==4.41.2
+openai==2.20.0
+transformers==4.57.6
 torch==2.3.1
 Pillow==10.3.0
 ftfy==6.2.0
@@ -34,10 +34,10 @@ pypdf==4.2.0
 python-magic==0.4.27
 
 # LLM router
-litellm==1.40.10
+litellm==1.100.1
 
 # Utilities
-httpx==0.27.0
+httpx==0.28.1
 python-dotenv==1.0.1
 aiofiles==23.2.1
 numpy==1.26.4

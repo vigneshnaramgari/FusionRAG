@@ -25,6 +25,19 @@ def _load() -> None:
         _loaded_model_id = mid
 
 
+def _extract_features(output) -> torch.Tensor:
+    if isinstance(output, torch.Tensor):
+        return output
+    pooler_output = getattr(output, "pooler_output", None)
+    if isinstance(pooler_output, torch.Tensor):
+        return pooler_output
+    if isinstance(output, (tuple, list)) and len(output) > 1:
+        features = output[1]
+        if isinstance(features, torch.Tensor):
+            return features
+    raise TypeError(f"Unexpected CLIP feature output: {type(output).__name__}")
+
+
 def get_embedding_dimension() -> int:
     """Vector size for the configured CLIP model (shared text + image space)."""
     _load()
@@ -38,7 +51,7 @@ def embed_image(image_path: str) -> list[float]:
     image = Image.open(image_path).convert("RGB")
     inputs = _processor(images=image, return_tensors="pt")
     with torch.no_grad():
-        features = _model.get_image_features(**inputs)
+        features = _extract_features(_model.get_image_features(**inputs))
         features = features / features.norm(dim=-1, keepdim=True)
     return features[0].tolist()
 
@@ -48,7 +61,7 @@ def embed_image_pil(image: Image.Image) -> list[float]:
     assert _processor is not None and _model is not None
     inputs = _processor(images=image.convert("RGB"), return_tensors="pt")
     with torch.no_grad():
-        features = _model.get_image_features(**inputs)
+        features = _extract_features(_model.get_image_features(**inputs))
         features = features / features.norm(dim=-1, keepdim=True)
     return features[0].tolist()
 
@@ -70,7 +83,7 @@ def embed_texts_clip(texts: list[str]) -> list[list[float]]:
             truncation=True,
         )
         with torch.no_grad():
-            features = _model.get_text_features(**inputs)
+            features = _extract_features(_model.get_text_features(**inputs))
             features = features / features.norm(dim=-1, keepdim=True)
         all_rows.extend(features.tolist())
     return all_rows

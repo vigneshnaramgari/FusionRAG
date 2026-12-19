@@ -1,485 +1,360 @@
-# Multimodal RAG
+# FusionRAG
 
-A full-stack **multimodal Retrieval-Augmented Generation (RAG)** application that lets users search and generate grounded answers across **text, images, audio, and video**.
+FusionRAG is a full-stack multimodal Retrieval-Augmented Generation (RAG) application. It ingests text, images, audio, and video, stores modality-specific embeddings in Qdrant, retrieves relevant evidence, and streams grounded answers from a LiteLLM-supported LLM provider.
 
-## Overview
+The repository is currently designed for a native local workflow on Windows. It uses FastAPI, Celery, Redis, Qdrant, Hugging Face Transformers, Whisper, React, Vite, and Tailwind CSS.
 
-This project provides an end-to-end workflow for:
+## What the app can do
 
-1. Uploading mixed-media files.
-2. Processing each file type through a dedicated ingestion pipeline.
-3. Creating searchable embeddings and metadata.
-4. Retrieving relevant evidence from one or more modalities.
-5. Inspecting the retrieved evidence in the UI.
-6. Generating grounded answers with an LLM or vision-capable model (VLM).
-
-Unlike a traditional text-only RAG application, this system treats images, audio, and video as first-class searchable content.
-
-## Key Features
-
-- **Multimodal ingestion** for text, images, audio, and video.
-- **Asynchronous processing** with Celery and Redis.
-- **Vector search** with Qdrant.
-- **CLIP embeddings** for text and images.
-- **Whisper transcription** for audio and video.
-- **Video keyframe extraction** every 5 seconds.
-- **Cross-modal retrieval** from multiple collections through one query interface.
-- **Evidence-first generation** so answers are based on retrieved context.
-- **Visual evidence previews** for images and video keyframes.
-- **Retrieve-only mode** for inspecting search results before generation.
-- **Streaming answers** from the configured model.
-- **Modality filters** and configurable top-k retrieval in the frontend.
-- **Optional VLM support** for sending retrieved visual evidence to the generation model.
-
-## What Makes This Project Different?
-
-The main idea is not simply supporting multiple file extensions. The project combines different media types into a single retrieval and question-answering workflow.
-
-### Main novelty points
-
-- **True multimodal ingestion:** each modality has its own processing pipeline.
-- **Dual video understanding:** videos are indexed using both speech transcripts and visual keyframes.
-- **Cross-modal retrieval:** one query can search text, image, audio, and video evidence.
-- **Evidence visualization:** retrieved images and video frames are displayed directly instead of being represented only by filenames.
-- **VLM-ready generation:** supported vision models can receive retrieved visual evidence.
-- **Retrieval calibration:** mixed-modal ranking includes additional lexical reranking for text-like results to reduce noisy false positives.
-
-In short, this project moves beyond a typical **"chat with PDFs"** demo toward a practical multimodal search-and-answer system.
+- Upload text, PDF, image, audio, and video files through a React UI.
+- Queue ingestion work in Celery and track task progress from the frontend.
+- Chunk text and PDF content, transcribe audio/video with Whisper, and extract video keyframes.
+- Store local embeddings in separate Qdrant collections for text, image, audio, and video.
+- Search selected modalities with dedicated text embeddings or CLIP embeddings.
+- Merge per-modality hits, apply lexical reranking for text-like results, and return source metadata.
+- Stream an answer from Groq, OpenAI, Anthropic, or Ollama through LiteLLM.
+- Display retrieved chunks, timestamps, PDF pages, and image/video previews.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    U["User"] --> F["React Frontend"]
-    F --> B["FastAPI Backend"]
-
-    B --> C["Celery Worker"]
-    B --> Q["Qdrant"]
-    B --> R["Redis"]
-
-    C --> R
-    C --> Q
-    C --> E["CLIP + Whisper"]
-
-    B --> L["LiteLLM Router"]
-    L --> G["Groq / OpenAI / Anthropic / Ollama"]
+    U[User] --> F[React + Vite UI]
+    F -->|/api requests| B[FastAPI]
+    B -->|enqueue| C[Celery worker]
+    C --> R[Redis broker and result backend]
+    C -->|store chunks| Q[Qdrant]
+    B -->|retrieve| Q
+    C --> E[Text encoder + CLIP + Whisper]
+    B --> L[LiteLLM router]
+    L --> P[Groq / OpenAI / Anthropic / Ollama]
 ```
 
-### Main Services
+The frontend uses a Vite proxy for `/api`; by default it forwards requests to `http://localhost:8000`.
 
-| Service | Technology | Purpose |
-|---|---|---|
-| Frontend | React, TypeScript, Vite, Tailwind CSS | User interface |
-| Backend API | FastAPI | Upload, retrieval, and generation API |
-| Background jobs | Celery | Asynchronous ingestion |
-| Task broker/state | Redis | Celery messaging and task results |
-| Vector database | Qdrant | Embedding storage and similarity search |
-| Embeddings | Hugging Face CLIP | Text/image embeddings |
-| Speech-to-text | Whisper base | Audio/video transcription |
-| LLM gateway | LiteLLM | Model/provider routing |
-| Deployment | Docker Compose | Local multi-service deployment |
+## Runtime flow
 
-## Tech Stack
+### Ingestion
 
-| Layer | Technologies |
+1. The frontend uploads a file to `POST /api/ingest`.
+2. FastAPI validates the extension and size, saves it under `UPLOAD_DIR`, and dispatches a modality-specific Celery task.
+3. The worker extracts chunks:
+   - Text/PDF: sentence-oriented chunks with overlap.
+   - Image: one image chunk with its base64 representation.
+   - Audio: Whisper transcript segments.
+   - Video: Whisper transcript segments plus keyframes sampled every five seconds.
+4. The worker embeds the chunks and upserts them into the matching Qdrant collection.
+5. The frontend polls `GET /api/task/{task_id}` for progress and completion.
+
+Uploaded files are deleted by the worker after processing, including when task execution fails.
+
+### Retrieval
+
+1. The frontend sends a query, selected modalities, `top_k`, and optional score threshold.
+2. The backend creates:
+   - A dedicated sentence-transformer vector for text retrieval.
+   - A CLIP text vector for image, audio, and video retrieval.
+3. Qdrant searches each selected collection.
+4. Hits are merged and reranked:
+   - Text, audio, and video transcript hits receive a lexical score boost.
+   - Hits with no lexical match are heavily downweighted.
+   - Non-text-like hits retain their raw CLIP score.
+5. The top results are returned with source file, modality, timestamps/pages, and image data where available.
+
+### Generation
+
+1. The backend performs retrieval using the same query and modality filters.
+2. Retrieved payloads are converted into a numbered context prompt.
+3. LiteLLM generates a response with the configured provider/model.
+4. The frontend consumes the backend's Server-Sent Events stream.
+
+Vision input is only enabled for a configured model name containing `llama-4-scout`. For that model, up to five retrieved image data URLs are added to the user message.
+
+## Technology stack
+
+| Layer | Main technologies |
 |---|---|
-| Frontend | React, TypeScript, Vite, Tailwind, Lucide, clsx |
-| Backend API | FastAPI, Uvicorn, Pydantic |
-| Background jobs | Celery, Redis, Flower |
-| Vector search | Qdrant |
-| Embeddings | `openai/clip-vit-base-patch32` |
-| Speech | Whisper base |
-| Image/video processing | Pillow, MoviePy |
-| LLM gateway | LiteLLM |
-| Supported providers | Groq, OpenAI, Anthropic, Ollama |
-| Packaging | Docker Compose |
+| Frontend | React 18, TypeScript, Vite 5, Tailwind CSS 3, Lucide |
+| API | FastAPI, Pydantic 2, Uvicorn |
+| Tasks | Celery 5, Redis |
+| Vector store | Qdrant client 1.9 |
+| Text embeddings | Hugging Face Transformers, `sentence-transformers/all-MiniLM-L6-v2` |
+| Cross-modal embeddings | Hugging Face Transformers, `openai/clip-vit-base-patch32` |
+| Audio/video transcription | OpenAI Whisper (`base` model) |
+| Video processing | MoviePy, Pillow, FFmpeg |
+| Generation | LiteLLM |
 
-## How It Works
+`backend/embeddings/openai_encoder.py` and `backend/cache/redis_client.py` contain reusable OpenAI embedding and Redis query-cache helpers, but neither helper is currently wired into the API flow. The active embedding path is local Hugging Face inference.
 
-### 1. Ingestion
+## Project structure
 
-Each modality follows its own ingestion path.
-
-#### Text
-
-- PDFs and text-like files are read and split into chunks.
-- Chunks are embedded with the CLIP text encoder.
-- Embeddings are stored in the `text` collection.
-
-#### Images
-
-- Images are loaded with PIL.
-- Images are embedded with the CLIP image encoder.
-- Base64 preview metadata is stored for frontend rendering.
-- Embeddings are stored in the `image` collection.
-
-#### Audio
-
-- Audio is transcribed with Whisper.
-- Transcript segments are embedded with the CLIP text encoder.
-- Embeddings are stored in the `audio` collection.
-
-#### Video
-
-- The audio track is extracted when present.
-- Speech is converted into transcript chunks.
-- Keyframes are extracted every 5 seconds.
-- Transcript chunks and keyframes are stored in the `video` collection.
-
-### 2. Retrieval
-
-When a user searches:
-
-1. The user enters a query and selects the desired modalities.
-2. The backend converts the query into a CLIP text vector.
-3. Qdrant is searched across the selected collections.
-4. Results are merged and reranked.
-5. The top-k results are returned to the frontend.
-
-### Current Retrieval Behavior
-
-- The default `score_threshold` is `0.0`.
-- Mixed-modality retrieval does not blindly rely on raw CLIP scores.
-- Text-like results receive lexical reranking to reduce noisy false positives.
-- Images and video frames can remain visible in the top-k results.
-
-### 3. Generation
-
-When the user requests an answer:
-
-1. Retrieved evidence is converted into a context block.
-2. The backend sends the query and retrieved context to the configured model.
-3. The response is streamed back to the frontend.
-4. If a supported vision-capable model is configured, retrieved images and video frames can also be sent as image inputs.
-
-## Frontend Experience
-
-The frontend is organized around three main actions:
-
-1. **Ingest data**
-2. **Inspect retrieved evidence**
-3. **Generate an answer**
-
-### Current UI Capabilities
-
-- Drag-and-drop upload panel.
-- Background ingestion job list with progress/status.
-- Modality filters for text, image, audio, and video.
-- Configurable top-k slider.
-- Separate tabs for:
-  - Retrieved chunks.
-  - LLM answer.
-- Image previews.
-- Video keyframe previews.
-- Timestamps for audio/video chunks.
-- Page numbers for PDF text chunks.
-- Markdown-like rendering for model responses.
-
-## Supported File Types
-
-### Text
-
-`.txt`, `.md`, `.pdf`, `.json`, `.csv`, `.html`, `.htm`, `.xml`
-
-### Images
-
-`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`
-
-### Audio
-
-`.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg`
-
-### Video
-
-`.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`
-
-## Current Model Configuration
-
-The current default configuration is:
-
-```env
-LLM_PROVIDER=groq
-LLM_MODEL=compound
+```text
+FusionRAG/
+├── backend/
+│   ├── config.py                  # Pydantic settings and .env loading
+│   ├── main.py                    # FastAPI routes and retrieval/reranking
+│   ├── requirements.txt           # Python dependencies
+│   ├── cache/redis_client.py      # Unused Redis cache helper
+│   ├── embeddings/
+│   │   ├── text_encoder.py        # Dedicated text embeddings
+│   │   ├── clip_encoder.py        # CLIP text/image embeddings
+│   │   └── openai_encoder.py      # Unused OpenAI embedding helper
+│   ├── ingestion/
+│   │   ├── text_ingestor.py
+│   │   ├── image_ingestor.py
+│   │   ├── audio_ingestor.py
+│   │   └── video_ingestor.py
+│   ├── llm/router.py              # LiteLLM provider/model routing
+│   ├── models/schemas.py          # API request/response models
+│   ├── tasks/
+│   │   ├── celery_app.py
+│   │   └── ingest_tasks.py
+│   └── vector_store/qdrant_client.py
+├── frontend/
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── vite.config.ts             # /api proxy configuration
+│   └── src/
+│       ├── App.tsx
+│       ├── api/client.ts
+│       └── components/
+├── start-local.ps1                # Launches backend, worker, and frontend
+├── dump.rdb                       # Local Redis runtime artifact
+├── storage/                      # Local Qdrant runtime data
+└── snapshots/                     # Local Qdrant snapshots
 ```
 
-`compound` is suitable as a general text-generation path, but it is not the best option when true image understanding is required.
+The `storage/`, `snapshots/`, `dump.rdb`, `.venv/`, and `frontend/node_modules/` paths are local runtime/development artifacts and are ignored by Git where appropriate.
 
-### Recommended Groq Vision Model
+## Supported file types
 
-For Groq-based visual understanding, use:
+The backend recognizes these extensions:
 
-```env
-LLM_PROVIDER=groq
-LLM_MODEL=meta-llama/llama-4-scout-17b-16e-instruct
-```
+| Modality | Extensions |
+|---|---|
+| Text | `.txt`, `.md`, `.pdf`, `.json`, `.csv`, `.html`, `.htm`, `.xml` |
+| Image | `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp` |
+| Audio | `.mp3`, `.wav`, `.m4a`, `.flac`, `.ogg` |
+| Video | `.mp4`, `.mov`, `.avi`, `.mkv`, `.webm` |
 
-The backend already supports sending retrieved images and video frames to the generation request when a supported vision-capable model is configured.
+The frontend file-picker accept list is narrower than the backend list. Drag-and-drop can still submit any file, but the backend will reject unsupported extensions.
 
-## Running the Project
+## Prerequisites
 
-Docker Compose is the recommended way to run the complete stack.
+### Required
 
-Docker provides the application containers, Redis, Qdrant, shared upload storage, and the system packages required for audio/video processing.
-
-The project can also be run without Docker, but Redis, Qdrant, FFmpeg, Python, and Node.js must then be installed and started separately.
-
-### Option A: Run with Docker Compose
-
-#### 1. Configure the environment
-
-Create `backend/.env`:
-
-```env
-LLM_PROVIDER=groq
-LLM_MODEL=compound
-GROQ_API_KEY=your_key_here
-
-HF_CLIP_MODEL_ID=openai/clip-vit-base-patch32
-
-QDRANT_HOST=qdrant
-QDRANT_PORT=6333
-
-REDIS_URL=redis://redis:6379/0
-CELERY_BROKER_URL=redis://redis:6379/0
-CELERY_RESULT_BACKEND=redis://redis:6379/1
-
-UPLOAD_DIR=/app/uploads
-MAX_UPLOAD_MB=500
-```
-
-For vision-capable answer generation on Groq, change the model:
-
-```env
-LLM_PROVIDER=groq
-LLM_MODEL=meta-llama/llama-4-scout-17b-16e-instruct
-```
-
-> Keep API keys in `backend/.env`. Do not commit this file to the repository.
-
-#### 2. Build and start the stack
-
-```bash
-docker compose up --build
-```
-
-To run in detached mode:
-
-```bash
-docker compose up --build -d
-```
-
-To stop the stack:
-
-```bash
-docker compose down
-```
-
-### Docker Services
-
-| Service | Purpose | Port |
-|---|---|---:|
-| `frontend` | React/Vite development UI | `3000` |
-| `backend` | FastAPI API | `8000` |
-| `celery_worker` | Background ingestion jobs | — |
-| `redis` | Celery broker and task results | `6379` |
-| `qdrant` | Vector database | `6333` |
-| `celery_flower` | Optional Celery monitoring UI | `5555` |
-
-### Docker Data and Volumes
-
-Qdrant data, Redis data, and uploaded files are stored in named Docker volumes.
-
-Running:
-
-```bash
-docker compose down
-```
-
-does **not** remove these volumes.
-
-Use the following only when you intentionally want to delete indexed data, Redis data, and uploads:
-
-```bash
-docker compose down -v
-```
-
-## Option B: Run Without Docker
-
-### Prerequisites
-
-Install and start:
-
-- Python 3.11
+- Windows PowerShell
+- Python 3.11 recommended
 - Node.js 20 or newer
-- Redis 7 or newer
-- Qdrant on `localhost:6333`
+- Redis on `localhost:6379`
+- Qdrant HTTP service on `localhost:6333`
 - FFmpeg available on `PATH`
 
-### 1. Configure the environment
+The first ingestion or retrieval can download the configured Hugging Face models. Whisper also downloads its `base` model on first use. An internet connection is therefore needed for the initial model downloads.
 
-For a native installation, use local service addresses:
+### LLM provider
+
+Choose one provider and configure its credentials/model:
+
+- Groq: `GROQ_API_KEY`
+- OpenAI: `OPENAI_API_KEY`
+- Anthropic: `ANTHROPIC_API_KEY`
+- Ollama: a running Ollama server at `OLLAMA_BASE_URL`
+
+The backend starts without a provider key, but generation will fail until the selected provider is configured.
+
+## Configuration
+
+Create `backend/.env`. Pydantic loads this file when the backend process starts from `backend/`.
 
 ```env
+# LLM
+LLM_PROVIDER=groq
+LLM_MODEL=groq/openai/gpt-oss-20b
+GROQ_API_KEY=your_key_here
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+OLLAMA_BASE_URL=http://localhost:11434
+
+# Local embedding models
+HF_CLIP_MODEL_ID=openai/clip-vit-base-patch32
+TEXT_EMBEDDING_MODEL_ID=sentence-transformers/all-MiniLM-L6-v2
+
+# Qdrant
 QDRANT_HOST=localhost
 QDRANT_PORT=6333
+QDRANT_RECREATE_ON_DIM_MISMATCH=true
 
+# Redis / Celery
 REDIS_URL=redis://localhost:6379/0
 CELERY_BROKER_URL=redis://localhost:6379/0
 CELERY_RESULT_BACKEND=redis://localhost:6379/1
 
+# Upload handling
 UPLOAD_DIR=./uploads
+MAX_UPLOAD_MB=500
 ```
 
-Keep the remaining model/provider settings in `backend/.env`.
+Configuration defaults are defined in `backend/config.py`. `QDRANT_RECREATE_ON_DIM_MISMATCH=true` recreates a collection when its vector dimension differs from the configured model; this deletes all points in that collection.
 
-### 2. Install Python dependencies
+## Local setup
 
-```bash
-python -m venv .venv
-```
+### 1. Create the Python environment
 
-Windows PowerShell:
+From the repository root:
 
 ```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r backend/requirements.txt
+```
+
+If PowerShell blocks activation, use:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
 .venv\Scripts\Activate.ps1
 ```
 
-macOS/Linux:
+### 2. Install frontend dependencies
 
-```bash
-source .venv/bin/activate
-```
-
-Install backend dependencies:
-
-```bash
-pip install -r backend/requirements.txt
-```
-
-### 3. Start the backend and Celery worker
-
-Run these in separate terminals:
-
-```bash
-cd backend
-uvicorn main:app --reload --port 8000
-```
-
-```bash
-cd backend
-celery -A tasks.celery_app worker --loglevel=info --concurrency=2
-```
-
-### 4. Start the frontend
-
-In another terminal:
-
-```bash
+```powershell
 cd frontend
-npm install
-npm run dev
+npm ci
+cd ..
 ```
 
-The frontend uses the Vite development proxy and forwards `/api` requests to:
+### 3. Start external services
 
-```text
-http://localhost:8000
+Start Redis and Qdrant locally before starting the app. Ensure FFmpeg is available on `PATH`.
+
+For example, Qdrant can be started with a local Qdrant executable using its default HTTP port `6333`, and Redis with a local Redis server on port `6379`. The repository does not start either service automatically.
+
+### 4. Start the application
+
+The helper script launches three separate PowerShell terminals:
+
+```powershell
+./start-local.ps1
 ```
 
-If the API runs at a different address, set `VITE_API_URL`.
+It starts:
 
-The API and Celery worker must use compatible `.env` values and be able to reach the same Redis and Qdrant instances.
+- FastAPI on `http://localhost:8000`
+- A Celery worker in Windows-compatible `solo` pool mode
+- Vite on `http://localhost:5173`
 
-## Accessing the Application
+The script requires `.venv\Scripts\python.exe`, copies the FFmpeg binary bundled by `imageio_ffmpeg` into `.venv\Scripts` if needed, and runs `npm install` if `frontend/node_modules` is missing. It does not install Python dependencies or start Redis/Qdrant.
 
-When the stack is running:
+### Manual startup
 
-| Component | URL |
-|---|---|
-| Frontend | `http://localhost:3000` |
-| Backend API | `http://localhost:8000` |
-| API documentation | `http://localhost:8000/docs` |
-| Flower | `http://localhost:5555` |
-| Qdrant | `http://localhost:6333` |
+Run each command in a separate terminal.
 
-## API Endpoints
+Backend:
+
+```powershell
+cd backend
+..\.venv\Scripts\python.exe -m uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+Celery worker:
+
+```powershell
+cd backend
+..\.venv\Scripts\python.exe -m celery -A tasks.celery_app worker --loglevel=info --pool=solo --concurrency=1
+```
+
+Frontend:
+
+```powershell
+cd frontend
+npm run dev -- --host 0.0.0.0
+```
+
+Open:
+
+- Frontend: `http://localhost:5173`
+- FastAPI docs: `http://localhost:8000/docs`
+- FastAPI ReDoc: `http://localhost:8000/redoc`
+- Qdrant: `http://localhost:6333`
+
+## API
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/api/info` | `GET` | Return provider/model information |
-| `/api/ingest` | `POST` | Upload a file and queue ingestion |
-| `/api/task/{task_id}` | `GET` | Get ingestion task status |
-| `/api/retrieve` | `POST` | Retrieve relevant chunks |
-| `/api/generate` | `POST` | Retrieve evidence and generate an answer |
-| `/health` | `GET` | Basic upload-directory health check |
+| `/api/info` | GET | Returns the configured provider, model, and full LiteLLM model string |
+| `/api/ingest` | POST | Uploads a file and queues a Celery ingestion task |
+| `/api/task/{task_id}` | GET | Returns task state, progress, result, or error |
+| `/api/retrieve` | POST | Retrieves and reranks chunks across selected modalities |
+| `/api/generate` | POST | Retrieves context and generates an answer; supports SSE streaming |
+| `/health` | GET | Checks only whether the upload directory exists |
 
-## Project Structure
+### Retrieval request
 
-```text
-backend/
-├── embeddings/
-├── ingestion/
-├── llm/
-├── models/
-├── tasks/
-├── vector_store/
-├── config.py
-├── main.py
-└── requirements.txt
-
-frontend/
-├── src/
-│   ├── api/
-│   ├── components/
-│   └── App.tsx
-└── package.json
-
-docker-compose.yml
+```json
+{
+  "query": "What are the main findings?",
+  "top_k": 5,
+  "modalities": ["text", "image", "audio", "video"],
+  "score_threshold": 0.0
+}
 ```
 
-## Recent Improvements
+`top_k` accepts 1-20. `score_threshold` accepts 0.0-1.0. An empty modality list is not useful because the backend has no collection to search.
 
-The project already includes several important improvements:
+### Generation request
 
-- Lowered the default retrieval threshold so relevant image results are less likely to be filtered out.
-- Improved mixed-modal ranking so unrelated text is less likely to dominate image retrieval.
-- Added image previews for retrieved evidence.
-- Added video keyframe previews.
-- Made video ingestion tolerant of silent videos.
-- Improved answer formatting through better prompt instructions.
-- Improved frontend rendering of markdown-like model output.
-- Removed misleading confidence/score badges from the frontend.
+```json
+{
+  "query": "Summarize the evidence",
+  "top_k": 5,
+  "modalities": ["text", "image", "audio", "video"],
+  "score_threshold": 0.0,
+  "stream": true,
+  "system_prompt": null
+}
+```
 
-## Current Limitations
+With `stream=true`, the response is `text/event-stream` and sends `data:` lines followed by `data: [DONE]`. With `stream=false`, it returns a JSON `GenerateResponse`.
 
-The project is functional, but several areas still need improvement:
+## Frontend behavior
 
-- Text retrieval uses CLIP, which is not ideal for long-document semantic search.
-- Cross-modality scores are not perfectly calibrated.
-- Video transcript chunks and keyframes share one collection.
-- There is currently no authentication or user isolation.
-- Health checks are minimal.
-- Recreating a collection after an embedding-dimension mismatch can delete indexed data.
+- The upload panel supports multiple files and polls task status every ten seconds.
+- The query panel lets users select modalities and set `top_k` from 1 to 20.
+- `Retrieve only` calls `/api/retrieve`.
+- `Ask LLM` calls `/api/generate` with streaming enabled and separately retrieves chunks for display.
+- The retrieval viewer renders image previews, source names, timestamps, PDF page numbers, and chunk content.
+- The answer panel renders headings, lists, bold text, and a streaming cursor.
 
-## Recommended Next Steps
+The frontend does not persist uploads, jobs, queries, or answers across page reloads.
 
-For future development:
+## Implementation caveats
 
-1. Move text retrieval to a dedicated text embedding model.
-2. Reindex the text collection.
-3. Add hybrid retrieval for text.
-4. Improve multimodal reranking.
-5. Add automated tests for retrieval quality.
-6. Harden the application for production use.
+- Redis is required for Celery even though the Redis query-cache helper is not currently used by the API.
+- Qdrant must be running before the first vector-store operation. The API itself uses lazy Qdrant initialization so `/docs` can load before Qdrant is available.
+- Recreating a Qdrant collection for a vector-size mismatch deletes existing points in that collection.
+- Text embeddings and CLIP embeddings have different vector dimensions; the text collection uses the dedicated text model dimension, while image/audio/video use CLIP.
+- The `/health` endpoint does not test Redis, Qdrant, model loading, or the LLM provider.
+- The active LLM provider is selected only through backend settings; there is no provider-selection API.
+- The project has no authentication, authorization, per-user isolation, or upload cleanup policy beyond worker deletion.
+- No automated test suite is included.
+- The repository is local-development oriented and does not include a production deployment configuration.
+- Model loading and Whisper transcription can be slow and resource-intensive.
+- The current text embedding model is lightweight; retrieval quality may improve with a larger or domain-tuned model.
 
-## Best Demo Flow
+## Development commands
 
-If you are presenting this project, use the following sequence:
+Frontend build:
 
-1. **Ingest mixed media** — upload text, images, audio, and video.
-2. **Show multimodal retrieval** — demonstrate evidence coming from different modalities.
-3. **Show visual evidence** — display retrieved images and video frames directly in the UI.
-4. **Generate a grounded answer** — show how the retrieved evidence is used by the model.
-5. **Explain the engineering challenge** — discuss the retrieval-ranking issues that were fixed and why multimodal ranking is difficult.
+```powershell
+cd frontend
+npm run build
+```
 
-This demo flow makes the project's main value proposition visible quickly: **one RAG system that can retrieve and reason over multiple media types.**
+Backend syntax check:
+
+```powershell
+python -m compileall backend
+```
+
+The frontend build runs TypeScript checking before Vite production bundling.

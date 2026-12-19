@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from config import settings
 from embeddings.clip_encoder import embed_text_clip
+from embeddings.text_encoder import embed_text
 from llm.router import generate, generate_stream, get_provider_info
 from models.schemas import (
     ChunkMetadata,
@@ -56,12 +57,37 @@ def _detect_media_type(filename: str) -> MediaType:
     )
 
 
+def _validate_llm_provider() -> None:
+    key_by_provider = {
+        "groq": settings.groq_api_key,
+        "openai": settings.openai_api_key,
+        "anthropic": settings.anthropic_api_key,
+    }
+    key = key_by_provider.get(settings.llm_provider)
+    if key is not None and (not key.strip() or key.strip() == "your_key_here"):
+        raise HTTPException(
+            status_code=503,
+            detail=f"{settings.llm_provider.title()} API key is not configured",
+        )
+
+
 def _query_vectors(query: str, modalities: list[MediaType]) -> dict[str, list[float]]:
-    """CLIP text encoder: same query vector works for text/audio/video and cross-modal image search."""
+    """Use a dedicated text model for text retrieval and CLIP for image/audio/video search."""
     if not modalities:
         return {}
-    q = embed_text_clip(query)
-    return {m.value: q for m in modalities}
+
+    q_text = embed_text(query)
+    q_clip = embed_text_clip(query)
+
+    vectors: dict[str, list[float]] = {}
+    if MediaType.text in modalities:
+        vectors[MediaType.text.value] = q_text
+
+    for modality in modalities:
+        if modality != MediaType.text:
+            vectors[modality.value] = q_clip
+
+    return vectors
 
 
 def _normalize_for_match(text: str) -> str:
@@ -321,6 +347,7 @@ def api_retrieve(body: RetrievalRequest):
 
 @app.post("/api/generate")
 async def api_generate(body: GenerateRequest):
+    _validate_llm_provider()
     hits = _search_hits(
         query=body.query,
         modalities=body.modalities,

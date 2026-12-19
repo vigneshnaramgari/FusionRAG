@@ -94,7 +94,17 @@ export async function* generateStream(req: GenerateRequest): AsyncGenerator<stri
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...req, stream: true }),
   })
-  if (!res.ok) throw new Error(await res.text())
+  if (!res.ok) {
+    const text = await res.text()
+    let message = text
+    try {
+      const body = JSON.parse(text)
+      if (typeof body.detail === 'string') message = body.detail
+    } catch {
+      // Keep the raw response text when it is not JSON.
+    }
+    throw new Error(message)
+  }
 
   const reader = res.body!.getReader()
   const decoder = new TextDecoder()

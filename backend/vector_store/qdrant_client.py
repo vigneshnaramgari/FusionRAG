@@ -8,7 +8,8 @@ import logging
 import uuid
 
 from config import settings
-from embeddings.clip_encoder import get_embedding_dimension
+from embeddings.clip_encoder import get_embedding_dimension as get_clip_dimension
+from embeddings.text_encoder import get_embedding_dimension as get_text_dimension
 
 logger = logging.getLogger(__name__)
 
@@ -35,41 +36,49 @@ class VectorStore:
             host=settings.qdrant_host,
             port=settings.qdrant_port,
         )
-        self._vector_size = get_embedding_dimension()
+        self._clip_vector_size = get_clip_dimension()
+        self._text_vector_size = get_text_dimension()
+        self._collection_vector_sizes = {
+            "text": self._text_vector_size,
+            "image": self._clip_vector_size,
+            "audio": self._clip_vector_size,
+            "video": self._clip_vector_size,
+        }
         self._ensure_collections()
 
     def _ensure_collections(self):
         existing = {c.name for c in self.client.get_collections().collections}
         for name in _COLLECTION_NAMES:
+            expected_size = self._collection_vector_sizes.get(name, self._clip_vector_size)
             if name not in existing:
-                self._create_collection(name)
+                self._create_collection(name, expected_size)
                 continue
             info = self.client.get_collection(name)
             cur = _collection_vector_size(info)
-            if cur is None or cur == self._vector_size:
+            if cur is None or cur == expected_size:
                 continue
             if settings.qdrant_recreate_on_dim_mismatch:
                 logger.warning(
                     "Recreating Qdrant collection %r: vector size %s → %s (all points in this collection are removed)",
                     name,
                     cur,
-                    self._vector_size,
+                    expected_size,
                 )
                 self.client.delete_collection(collection_name=name)
-                self._create_collection(name)
+                self._create_collection(name, expected_size)
             else:
                 raise RuntimeError(
                     f"Qdrant collection {name!r} has size {cur}, but "
-                    f"{settings.hf_clip_model_id!r} uses {self._vector_size}. "
+                    f"expected {expected_size}. "
                     "Set QDRANT_RECREATE_ON_DIM_MISMATCH=true to drop and recreate, "
                     "or delete the collection manually."
                 )
 
-    def _create_collection(self, name: str) -> None:
+    def _create_collection(self, name: str, vector_size: int) -> None:
         self.client.create_collection(
             collection_name=name,
             vectors_config=VectorParams(
-                size=self._vector_size,
+                size=vector_size,
                 distance=Distance.COSINE,
             ),
         )

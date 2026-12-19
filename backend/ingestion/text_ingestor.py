@@ -3,7 +3,7 @@ import os
 import re
 from pathlib import Path
 from pypdf import PdfReader
-from embeddings.clip_encoder import embed_texts_clip
+from embeddings.text_encoder import embed_texts
 from vector_store.qdrant_client import vector_store
 
 CHUNK_SIZE = 800     # characters
@@ -67,7 +67,7 @@ class TextIngestor:
 
     def embed_chunks(self, chunks: list[dict]) -> list[list[float]]:
         texts = [c["content"] for c in chunks]
-        return embed_texts_clip(texts)
+        return embed_texts(texts)
 
     def store(self, chunks: list[dict], vectors: list[list[float]]) -> list[str]:
         return vector_store.upsert(
