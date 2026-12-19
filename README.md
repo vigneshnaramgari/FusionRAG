@@ -32,6 +32,8 @@ flowchart LR
 
 The frontend uses a Vite proxy for `/api`; by default it forwards requests to `http://localhost:8000`.
 
+For a deployed frontend, set `VITE_API_URL` to the public backend origin before running the frontend build. The frontend will call `${VITE_API_URL}/api` instead of the local `/api` proxy.
+
 ## Runtime flow
 
 ### Ingestion
